@@ -17,8 +17,9 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/.ghcup
           sudo docker image prune -af || true
+          sudo apt-get clean
           df -h
 
       - name: Install build tools and twrpdtgen
@@ -34,7 +35,7 @@ jobs:
 
       - name: Generate RMX2040 device tree from stock recovery.img
         run: |
-          python3 -m twrpdtgen recovery.img -o dt_out
+          python3 run_dtgen.py
           DT_DIR=$(realpath "$(find dt_out -name "AndroidProducts.mk" -exec dirname {} \; | head -n 1)")
           VENDOR=$(basename "$(dirname "$DT_DIR")")
           CODENAME=$(basename "$DT_DIR")
@@ -54,6 +55,7 @@ jobs:
             > "$DT_DIR/ofox_vars.sh"
           echo "Detected tree: $VENDOR/$CODENAME ($LUNCH_TARGET)"
           ls -la "$DT_DIR"
+          cat "$DT_DIR/BoardConfig.mk"
 
       - name: Upload generated device tree
         uses: actions/upload-artifact@v7
