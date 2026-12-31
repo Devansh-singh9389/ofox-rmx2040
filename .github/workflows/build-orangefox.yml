@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Free disk space
         run: |
@@ -24,7 +24,7 @@ jobs:
       - name: Install build tools and twrpdtgen
         run: |
           sudo apt-get update
-          sudo apt-get install -y git aria2 cpio python3-pip bc bison build-essential curl flex g++-multilib gcc-multilib gnupg gperf lib32ncurses5-dev libncurses5 libssl-dev libxml2-utils lzop lz4 unzip zip zlib1g-dev
+          sudo apt-get install -y git git-lfs aria2 cpio python3-pip python-is-python3 bc bison build-essential curl flex g++-multilib gcc-multilib gnupg gperf lib32ncurses5-dev libncurses5 libssl-dev libxml2-utils lzop lz4 xz-utils unzip zip zlib1g-dev
           curl -sL https://storage.googleapis.com/git-repo-downloads/repo | sudo tee /usr/local/bin/repo > /dev/null
           sudo chmod +x /usr/local/bin/repo
           pip3 install twrpdtgen
@@ -35,7 +35,7 @@ jobs:
       - name: Generate RMX2040 device tree from stock recovery.img
         run: |
           python3 -m twrpdtgen recovery.img -o dt_out
-          DT_DIR=$(realpath "$(find dt_out -mindepth 2 -maxdepth 2 -type d | head -n 1)")
+          DT_DIR=$(realpath "$(find dt_out -name "AndroidProducts.mk" -exec dirname {} \; | head -n 1)")
           VENDOR=$(basename "$(dirname "$DT_DIR")")
           CODENAME=$(basename "$DT_DIR")
           LUNCH_TARGET=$(grep -oE '(twrp|omni|fox)_[A-Za-z0-9_-]+' "$DT_DIR/AndroidProducts.mk" | head -n 1)
@@ -43,22 +43,20 @@ jobs:
           echo "VENDOR=$VENDOR" >> "$GITHUB_ENV"
           echo "CODENAME=$CODENAME" >> "$GITHUB_ENV"
           echo "LUNCH_TARGET=$LUNCH_TARGET" >> "$GITHUB_ENV"
-
-          cat << 'EOF' > "$DT_DIR/ofox_vars.sh"
-export ALLOW_MISSING_DEPENDENCIES=true
-export FOX_VANILLA_BUILD=1
-export FOX_REMOVE_AAPT=1
-export OF_USE_MAGISKBOOT=1
-export OF_ALLOW_DISABLE_NAVBAR=0
-export OF_SKIP_FBE_DECRYPTION=1
-export OF_MAINTAINER="Unofficial"
-EOF
-
+          printf '%s\n' \
+            'export ALLOW_MISSING_DEPENDENCIES=true' \
+            'export FOX_VANILLA_BUILD=1' \
+            'export FOX_REMOVE_AAPT=1' \
+            'export OF_USE_MAGISKBOOT=1' \
+            'export OF_ALLOW_DISABLE_NAVBAR=0' \
+            'export OF_SKIP_FBE_DECRYPTION=1' \
+            'export OF_MAINTAINER="Devansh-singh9389"' \
+            > "$DT_DIR/ofox_vars.sh"
           echo "Detected tree: $VENDOR/$CODENAME ($LUNCH_TARGET)"
           ls -la "$DT_DIR"
 
       - name: Upload generated device tree
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: device-tree-rmx2040
           path: dt_out/
@@ -78,28 +76,65 @@ EOF
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL="C"
           export FOX_BUILD_DEVICE="$CODENAME"
+          export FOX_TARGET_DEVICES="$CODENAME"
           source build/envsetup.sh
           source "device/$VENDOR/$CODENAME/ofox_vars.sh"
           lunch "${LUNCH_TARGET}-eng"
           mka adbd recoveryimage
 
-      - name: Collect build outputs
+      - name: Collect build outputs and generate release notes
         run: |
           mkdir -p out_files
           cp ~/fox_12.1/out/target/product/$CODENAME/OrangeFox-*.zip out_files/ || true
           cp ~/fox_12.1/out/target/product/$CODENAME/OrangeFox-*.img out_files/ || true
           cp ~/fox_12.1/out/target/product/$CODENAME/recovery.img out_files/ || true
+          cp README.md out_files/README.md || true
+          (cd out_files && sha256sum *.img *.zip > SHA256SUMS.txt 2>/dev/null || true)
+          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
+          BT=$(printf '\140\140\140')
+          {
+            printf '# OrangeFox Recovery (Unofficial) - Realme Narzo 10 (%s)\n\n' "$CODENAME"
+            printf '## Build Details\n'
+            printf -- '- **Device:** Realme Narzo 10 (`RMX2040` / `%s`)\n' "$CODENAME"
+            printf '%s\n' '- **OrangeFox Branch:** `fox_12.1`'
+            printf -- '- **Build Run:** #%s\n' "$GITHUB_RUN_NUMBER"
+            printf -- '- **Build Date:** %s\n' "$BUILD_DATE"
+            printf -- '- **Commit:** `%s`\n\n' "$GITHUB_SHA"
+            printf '## SHA-256 Checksums\n%s\n' "$BT"
+            cat out_files/SHA256SUMS.txt 2>/dev/null || echo "No image checksums generated."
+            printf '%s\n\n' "$BT"
+            printf '## Included Files\n'
+            printf '%s\n' '- `OrangeFox-*.img` / `recovery.img` - Flashable recovery image (for MTKClient)'
+            printf '%s\n' '- `OrangeFox-*.zip` - Full OrangeFox installer archive (flash inside OrangeFox)'
+            printf '%s\n' '- `README.md` - Full documentation and restore instructions'
+            printf '%s\n\n' '- `SHA256SUMS.txt` - File verification checksums'
+            printf '## Flashing (MTKClient BROM Mode)\n'
+            printf '%s\n' '1. Copy `OrangeFox-*.zip` to your phone internal storage or SD card.'
+            printf '%s\n' '2. Save the `.img` file as `ofox_recovery.img` inside your `mtkclient` folder.'
+            printf '%s\n' '3. Power off the phone completely and run in Administrator PowerShell:'
+            printf '%spowershell\n' "$BT"
+            printf '%s\n' 'python mtk.py --preloader preloader.bin multi "w recovery ofox_recovery.img;da vbmeta 3;reset"'
+            printf '%s\n' "$BT"
+            printf '%s\n' '4. Hold **Volume Up + Volume Down** and connect USB until writing finishes.'
+            printf '%s\n\n' '5. Unplug immediately and hold **Volume Down + Power** to enter OrangeFox, then flash `OrangeFox-*.zip` inside recovery.'
+            printf '## Restore Stock Recovery (If Needed)\n'
+            printf '%spowershell\n' "$BT"
+            printf '%s\n' 'python mtk.py --preloader preloader.bin multi "w recovery,vbmeta C:\Realme_narzo_10\backup\recovery.img,C:\Realme_narzo_10\backup\vbmeta.img;reset"'
+            printf '%s\n\n' "$BT"
+            printf '%s\n' '> **Disclaimer:** Unofficial, auto-generated build. Always keep your stock backups safe before flashing.'
+          } > RELEASE_NOTES.md
           ls -lh out_files/
 
       - name: Upload OrangeFox artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: orangefox-rmx2040-build
           path: out_files/
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ofox-${{ env.CODENAME }}-${{ github.run_number }}
-          name: OrangeFox Unofficial (${{ env.CODENAME }}) #${{ github.run_number }}
+          tag_name: "ofox-${{ env.CODENAME }}-${{ github.run_number }}"
+          name: "OrangeFox Unofficial (${{ env.CODENAME }}) #${{ github.run_number }}"
+          body_path: RELEASE_NOTES.md
           files: out_files/*
