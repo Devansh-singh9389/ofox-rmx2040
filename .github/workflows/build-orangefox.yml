@@ -33,29 +33,65 @@ jobs:
           git config --global user.email "builder@example.com"
           git config --global color.ui false
 
-      - name: Generate RMX2040 device tree from stock recovery.img
+      - name: Generate and convert RMX2040 device tree for fox_12.1
         run: |
           python3 run_dtgen.py
           DT_DIR=$(realpath "$(find dt_out -name "AndroidProducts.mk" -exec dirname {} \; | head -n 1)")
           VENDOR=$(basename "$(dirname "$DT_DIR")")
           CODENAME=$(basename "$DT_DIR")
-          LUNCH_TARGET=$(grep -oE '(twrp|omni|fox)_[A-Za-z0-9_-]+' "$DT_DIR/AndroidProducts.mk" | head -n 1)
+
+          # 1. Remove obsolete vendorsetup.sh (add_lunch_combo breaks envsetup under set -e)
+          rm -f "$DT_DIR/vendorsetup.sh"
+
+          # 2. Convert legacy omni_ tree to twrp_ for fox_12.1 minimal manifest
+          if [ -f "$DT_DIR/omni_${CODENAME}.mk" ]; then
+            mv "$DT_DIR/omni_${CODENAME}.mk" "$DT_DIR/twrp_${CODENAME}.mk"
+          fi
+          find "$DT_DIR" -maxdepth 2 -name "*.mk" -type f -exec sed -i 's|vendor/omni/config/common.mk|vendor/twrp/config/common.mk|g' {} +
+          find "$DT_DIR" -maxdepth 2 -name "*.mk" -type f -exec sed -i "s|omni_${CODENAME}|twrp_${CODENAME}|g" {} +
+
+          # 3. Ensure COMMON_LUNCH_CHOICES exists in AndroidProducts.mk
+          if ! grep -q "COMMON_LUNCH_CHOICES" "$DT_DIR/AndroidProducts.mk"; then
+            printf '\nCOMMON_LUNCH_CHOICES := \\\n    twrp_%s-user \\\n    twrp_%s-userdebug \\\n    twrp_%s-eng\n' "$CODENAME" "$CODENAME" "$CODENAME" >> "$DT_DIR/AndroidProducts.mk"
+          fi
+
+          # 4. Comment out deprecated boot control HAL line if present
+          if [ -f "$DT_DIR/device.mk" ]; then
+            sed -i 's/^PRODUCT_STATIC_BOOT_CONTROL_HAL/# PRODUCT_STATIC_BOOT_CONTROL_HAL/g' "$DT_DIR/device.mk"
+          fi
+
+          # 5. Keep recovery image compact for 64 MB recovery partition
+          if ! grep -q "TW_EXCLUDE_TZDATA" "$DT_DIR/BoardConfig.mk"; then
+            printf '\n# Keep recovery image under 64 MB partition limit\nTW_EXCLUDE_TZDATA := true\nTW_EXCLUDE_LPDUMP := true\n' >> "$DT_DIR/BoardConfig.mk"
+          fi
+          if ! grep -q "BOARD_RECOVERYIMAGE_PARTITION_SIZE" "$DT_DIR/BoardConfig.mk"; then
+            printf 'BOARD_RECOVERYIMAGE_PARTITION_SIZE := 67108864\n' >> "$DT_DIR/BoardConfig.mk"
+          fi
+
+          LUNCH_TARGET="twrp_${CODENAME}"
           echo "DT_DIR=$DT_DIR" >> "$GITHUB_ENV"
           echo "VENDOR=$VENDOR" >> "$GITHUB_ENV"
           echo "CODENAME=$CODENAME" >> "$GITHUB_ENV"
           echo "LUNCH_TARGET=$LUNCH_TARGET" >> "$GITHUB_ENV"
-          printf '%s\n' \
-            'export ALLOW_MISSING_DEPENDENCIES=true' \
-            'export FOX_VANILLA_BUILD=1' \
-            'export FOX_REMOVE_AAPT=1' \
-            'export OF_USE_MAGISKBOOT=1' \
-            'export OF_ALLOW_DISABLE_NAVBAR=0' \
-            'export OF_SKIP_FBE_DECRYPTION=1' \
-            'export OF_MAINTAINER="Devansh-singh9389"' \
-            > "$DT_DIR/ofox_vars.sh"
-          echo "Detected tree: $VENDOR/$CODENAME ($LUNCH_TARGET)"
+
+          {
+            printf '%s\n' 'export ALLOW_MISSING_DEPENDENCIES=true'
+            printf '%s\n' 'export FOX_VANILLA_BUILD=1'
+            printf '%s\n' 'export FOX_REMOVE_AAPT=1'
+            printf '%s\n' 'export OF_USE_MAGISKBOOT=1'
+            printf '%s\n' 'export OF_ALLOW_DISABLE_NAVBAR=0'
+            printf '%s\n' 'export OF_SKIP_FBE_DECRYPTION=1'
+            printf '%s\n' 'export OF_MAINTAINER="Devansh-singh9389"'
+            printf 'export FOX_BUILD_DEVICE="%s"\n' "$CODENAME"
+            printf 'export FOX_TARGET_DEVICES="%s,RMX2040,RMX2040IN"\n' "$CODENAME"
+          } > "$DT_DIR/ofox_vars.sh"
+
+          echo "=== Converted tree: $VENDOR/$CODENAME ($LUNCH_TARGET) ==="
           ls -la "$DT_DIR"
-          cat "$DT_DIR/BoardConfig.mk"
+          echo "=== AndroidProducts.mk ==="
+          cat "$DT_DIR/AndroidProducts.mk"
+          echo "=== twrp_${CODENAME}.mk ==="
+          cat "$DT_DIR/twrp_${CODENAME}.mk" || true
 
       - name: Upload generated device tree
         uses: actions/upload-artifact@v7
@@ -69,27 +105,45 @@ jobs:
           git clone https://gitlab.com/OrangeFox/sync.git ~/OrangeFox_sync/sync
           cd ~/OrangeFox_sync/sync
           ./orangefox_sync.sh --branch 12.1 --path ~/fox_12.1
+          df -h
 
       - name: Compile OrangeFox recovery
         run: |
+          rm -rf ~/fox_12.1/device/$VENDOR/$CODENAME
           mkdir -p ~/fox_12.1/device/$VENDOR
           cp -r "$DT_DIR" ~/fox_12.1/device/$VENDOR/$CODENAME
           cd ~/fox_12.1
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL="C"
-          export FOX_BUILD_DEVICE="$CODENAME"
-          export FOX_TARGET_DEVICES="$CODENAME"
+
+          set +e
           source build/envsetup.sh
           source "device/$VENDOR/$CODENAME/ofox_vars.sh"
           lunch "${LUNCH_TARGET}-eng"
+          LUNCH_RC=$?
+          if [ "$LUNCH_RC" -ne 0 ]; then
+            echo "ERROR: lunch ${LUNCH_TARGET}-eng failed with exit code $LUNCH_RC"
+            exit "$LUNCH_RC"
+          fi
           mka adbd recoveryimage
+          BUILD_RC=$?
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "ERROR: mka adbd recoveryimage failed with exit code $BUILD_RC"
+            exit "$BUILD_RC"
+          fi
 
       - name: Collect build outputs and generate release notes
         run: |
           mkdir -p out_files
-          cp ~/fox_12.1/out/target/product/$CODENAME/OrangeFox-*.zip out_files/ || true
-          cp ~/fox_12.1/out/target/product/$CODENAME/OrangeFox-*.img out_files/ || true
-          cp ~/fox_12.1/out/target/product/$CODENAME/recovery.img out_files/ || true
+          OUT_DIR=~/fox_12.1/out/target/product/$CODENAME
+          cp "$OUT_DIR"/OrangeFox-*.zip out_files/ 2>/dev/null || true
+          cp "$OUT_DIR"/OrangeFox-*.img out_files/ 2>/dev/null || true
+          cp "$OUT_DIR"/recovery.img out_files/ 2>/dev/null || true
+          if ! ls out_files/*.img 1>/dev/null 2>&1; then
+            echo "ERROR: No recovery image was generated in $OUT_DIR"
+            ls -la "$OUT_DIR" || true
+            exit 1
+          fi
           cp README.md out_files/README.md || true
           (cd out_files && sha256sum *.img *.zip > SHA256SUMS.txt 2>/dev/null || true)
           BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")

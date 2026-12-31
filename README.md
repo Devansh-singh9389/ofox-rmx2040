@@ -1,11 +1,11 @@
 # Unofficial OrangeFox Recovery Builder - Realme Narzo 10 (`RMX2040`)
 
-Automated GitHub Actions workflow that generates a recovery device tree from the stock Realme Narzo 10 (`RMX2040`) `recovery.img` using `twrpdtgen` and compiles an unofficial **OrangeFox Recovery (`fox_12.1`)** build.
+Automated GitHub Actions workflow that generates a recovery device tree from the stock Realme Narzo 10 (`RMX2040` / `oppo6769`) `recovery.img` using `twrpdtgen`, converts it for the TWRP/OrangeFox 12.1 manifest, and compiles an unofficial **OrangeFox Recovery (`fox_12.1`)** build.
 
 ## Device Info
-- **Model:** Realme Narzo 10 (`RMX2040`)
+- **Model:** Realme Narzo 10 (`RMX2040` / `oppo6769`)
 - **SoC:** MediaTek Helio G80 (`MT6768`)
-- **Recovery Partition Size:** 64 MB (`recovery`)
+- **Recovery Partition Size:** 64 MB (`67108864` bytes)
 - **OrangeFox Branch:** `fox_12.1`
 
 ## Downloads
