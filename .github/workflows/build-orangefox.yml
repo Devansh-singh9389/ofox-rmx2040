@@ -68,6 +68,20 @@ jobs:
             printf 'BOARD_RECOVERYIMAGE_PARTITION_SIZE := 67108864\n' >> "$DT_DIR/BoardConfig.mk"
           fi
 
+          # 6. Add mandatory brightness and display flags required by orangefox.mk
+          if ! grep -q "TW_BRIGHTNESS_PATH" "$DT_DIR/BoardConfig.mk"; then
+            printf '\n# Display & Brightness (required by orangefox.mk)\nTW_BRIGHTNESS_PATH := "/sys/class/leds/lcd-backlight/brightness"\n' >> "$DT_DIR/BoardConfig.mk"
+          fi
+          if ! grep -q "TW_MAX_BRIGHTNESS" "$DT_DIR/BoardConfig.mk"; then
+            printf 'TW_MAX_BRIGHTNESS := 2047\n' >> "$DT_DIR/BoardConfig.mk"
+          fi
+          if ! grep -q "TW_DEFAULT_BRIGHTNESS" "$DT_DIR/BoardConfig.mk"; then
+            printf 'TW_DEFAULT_BRIGHTNESS := 1024\n' >> "$DT_DIR/BoardConfig.mk"
+          fi
+          if ! grep -q "TW_THEME" "$DT_DIR/BoardConfig.mk"; then
+            printf 'TW_THEME := portrait_hdpi\n' >> "$DT_DIR/BoardConfig.mk"
+          fi
+
           LUNCH_TARGET="twrp_${CODENAME}"
           echo "DT_DIR=$DT_DIR" >> "$GITHUB_ENV"
           echo "VENDOR=$VENDOR" >> "$GITHUB_ENV"
@@ -81,17 +95,18 @@ jobs:
             printf '%s\n' 'export OF_USE_MAGISKBOOT=1'
             printf '%s\n' 'export OF_ALLOW_DISABLE_NAVBAR=0'
             printf '%s\n' 'export OF_SKIP_FBE_DECRYPTION=1'
+            printf '%s\n' 'export OF_SCREEN_H=1600'
+            printf '%s\n' 'export OF_STATUS_H=80'
+            printf '%s\n' 'export OF_STATUS_INDENT_LEFT=48'
+            printf '%s\n' 'export OF_STATUS_INDENT_RIGHT=48'
+            printf '%s\n' 'export OF_HIDE_NOTCH=1'
             printf '%s\n' 'export OF_MAINTAINER="Devansh-singh9389"'
             printf 'export FOX_BUILD_DEVICE="%s"\n' "$CODENAME"
             printf 'export FOX_TARGET_DEVICES="%s,RMX2040,RMX2040IN"\n' "$CODENAME"
           } > "$DT_DIR/ofox_vars.sh"
 
           echo "=== Converted tree: $VENDOR/$CODENAME ($LUNCH_TARGET) ==="
-          ls -la "$DT_DIR"
-          echo "=== AndroidProducts.mk ==="
-          cat "$DT_DIR/AndroidProducts.mk"
-          echo "=== twrp_${CODENAME}.mk ==="
-          cat "$DT_DIR/twrp_${CODENAME}.mk" || true
+          tail -n 20 "$DT_DIR/BoardConfig.mk"
 
       - name: Upload generated device tree
         uses: actions/upload-artifact@v7
