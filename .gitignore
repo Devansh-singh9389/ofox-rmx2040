@@ -1,0 +1,11 @@
+# Local build artifacts and downloaded releases
+OrangeFox-*.img
+OrangeFox-*.zip
+SHA256SUMS.txt
+RELEASE_NOTES.md
+dt_out/
+out_files/
+*.log
+
+# Local one-off bootstrap script (workflow YAML is the source of truth)
+new.ps1
