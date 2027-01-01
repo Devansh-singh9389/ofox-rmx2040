@@ -90,7 +90,8 @@ jobs:
 
           {
             printf '%s\n' 'export ALLOW_MISSING_DEPENDENCIES=true'
-            printf '%s\n' 'export FOX_VANILLA_BUILD=1'
+            printf '%s\n' 'export FOX_VANILLA_BUILD=0'
+            printf '%s\n' 'export OF_PATCH_AVB20=1'
             printf '%s\n' 'export FOX_REMOVE_AAPT=1'
             printf '%s\n' 'export OF_USE_MAGISKBOOT=1'
             printf '%s\n' 'export OF_ALLOW_DISABLE_NAVBAR=0'
@@ -121,6 +122,149 @@ jobs:
           cd ~/OrangeFox_sync/sync
           ./orangefox_sync.sh --branch 12.1 --path ~/fox_12.1
           df -h
+
+      - name: Patch update-binary for dynamic partition mounts
+        run: |
+          python3 - << 'PYEOF'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          root = pathlib.Path.home() / "fox_12.1"
+          candidates = []
+          for sub in ("vendor/recovery", "bootable/recovery"):
+              base = root / sub
+              if not base.exists():
+                  continue
+              for p in base.rglob("*"):
+                  if not p.is_file() or p.stat().st_size > 200_000:
+                      continue
+                  try:
+                      txt = p.read_text(encoding="utf-8")
+                  except Exception:
+                      continue
+                  if "MountThemAll()" in txt and "Disable_stock_recovery_overwrites()" in txt and "Process_StockRecovery()" in txt:
+                      candidates.append((p, txt))
+
+          if not candidates:
+              print("ERROR: Could not find OrangeFox update-binary template with MountThemAll()", file=sys.stderr)
+              sys.exit(1)
+
+          new_mount = """try_mount_rw() {
+             local mnt="$1"
+             local blk="$2"
+
+             mkdir -p "$mnt" > /dev/null 2>&1
+             if [ "$(is_mounted "$mnt")" = "0" ]; then
+                mount "$mnt" > /dev/null 2>&1
+             fi
+             if [ "$(is_mounted "$mnt")" = "0" ] && [ -n "$blk" ] && [ -e "$blk" ]; then
+                blockdev --setrw "$blk" > /dev/null 2>&1
+                mount -o rw -t ext4 "$blk" "$mnt" > /dev/null 2>&1
+                [ "$(is_mounted "$mnt")" = "0" ] && mount -t ext4 "$blk" "$mnt" > /dev/null 2>&1
+             fi
+             if [ "$(is_mounted "$mnt")" = "1" ]; then
+                [ -n "$blk" ] && [ -e "$blk" ] && blockdev --setrw "$blk" > /dev/null 2>&1
+                mount -o remount,rw "$mnt" > /dev/null 2>&1
+                return 0
+             fi
+             return 1
+          }
+
+          MountThemAll() {
+             local sys=""
+             local vend=""
+             local cand=""
+
+             mkdir -p "$SYS_DIR" "$VEND_DIR" > /dev/null 2>&1
+             SAR=$(is_SAR)
+
+             # /system (supports dynamic logical partitions under /dev/block/mapper/)
+             for cand in "/system" "/system_root" "/mnt/system"; do
+                if [ "$(is_mounted "$cand")" = "1" ]; then
+                   sys="$cand"
+                   break
+                fi
+             done
+             if [ -z "$sys" ]; then
+                for cand in "/system" "/system_root" "/mnt/system"; do
+                   try_mount_rw "$cand" "/dev/block/mapper/system" && { sys="$cand"; break; }
+                   try_mount_rw "$cand" "$SYSTEM_PARTITION" && { sys="$cand"; break; }
+                done
+             else
+                [ -e "/dev/block/mapper/system" ] && blockdev --setrw "/dev/block/mapper/system" > /dev/null 2>&1
+                mount -o remount,rw "$sys" > /dev/null 2>&1
+             fi
+
+             if [ -n "$sys" ]; then
+                SYS_ROOT="$sys"
+                SYS_DIR="$sys"
+                [ -d "$sys/system" ] && SYS_DIR="$sys/system"
+                [ -d "$SYS_DIR/etc" ] && ETC_DIR="$SYS_DIR/etc"
+                ui_print "- System mount: $SYS_ROOT (dir: $SYS_DIR)"
+             else
+                [ "$SAR" = "1" ] && SYS_ROOT="/system_root" || SYS_ROOT="/mnt/system"
+                SYS_DIR="$SYS_ROOT"
+                ui_print "- Warning: could not mount system partition"
+             fi
+
+             # /vendor (supports dynamic logical partitions under /dev/block/mapper/)
+             for cand in "/vendor" "/mnt/vendor"; do
+                if [ "$(is_mounted "$cand")" = "1" ]; then
+                   vend="$cand"
+                   break
+                fi
+             done
+             if [ -z "$vend" ]; then
+                for cand in "/vendor" "/mnt/vendor"; do
+                   try_mount_rw "$cand" "/dev/block/mapper/vendor" && { vend="$cand"; break; }
+                   try_mount_rw "$cand" "$VENDOR_PARTITION" && { vend="$cand"; break; }
+                done
+             else
+                [ -e "/dev/block/mapper/vendor" ] && blockdev --setrw "/dev/block/mapper/vendor" > /dev/null 2>&1
+                mount -o remount,rw "$vend" > /dev/null 2>&1
+             fi
+
+             if [ -n "$vend" ]; then
+                VEND_DIR="$vend"
+                ui_print "- Vendor mount: $VEND_DIR"
+             else
+                ui_print "- Warning: could not mount vendor partition"
+             fi
+          }"""
+
+          new_proc = """Process_StockRecovery() {
+          local RF=$1
+             if [ -f "$RF" ]; then
+                ui_print "- Processing file: $RF"
+                if cp -af "$RF" "$RF.bak" 2>/dev/null && rm -f "$RF" 2>/dev/null; then
+                   ui_print "- Disabled: $RF"
+                else
+                   ui_print "- Warning: failed to disable $RF (read-only or dm-verity?)"
+                fi
+             fi
+          }"""
+
+          mount_re = re.compile(r"^MountThemAll\(\)\s*\{.*?^\}[ \t]*$", re.MULTILINE | re.DOTALL)
+          proc_re = re.compile(r"^Process_StockRecovery\(\)\s*\{.*?^\}[ \t]*$", re.MULTILINE | re.DOTALL)
+
+          patched = 0
+          for p, txt in candidates:
+              m_hits = len(mount_re.findall(txt))
+              p_hits = len(proc_re.findall(txt))
+              if m_hits != 1 or p_hits != 1:
+                  print(f"ERROR: Unexpected match counts in {p}: MountThemAll={m_hits}, Process_StockRecovery={p_hits}", file=sys.stderr)
+                  sys.exit(1)
+              updated = mount_re.sub(lambda _m: new_mount, txt, count=1)
+              updated = proc_re.sub(lambda _m: new_proc, updated, count=1)
+              p.write_text(updated, encoding="utf-8", newline="\n")
+              subprocess.run(["sh", "-n", str(p)], check=True)
+              print(f"Patched and syntax-checked: {p}")
+              patched += 1
+
+          print(f"Total update-binary templates patched: {patched}")
+          PYEOF
 
       - name: Compile OrangeFox recovery
         run: |
@@ -161,6 +305,16 @@ jobs:
           fi
           cp README.md out_files/README.md || true
           (cd out_files && sha256sum *.img *.zip > SHA256SUMS.txt 2>/dev/null || true)
+          ZIP_PATH=$(ls out_files/OrangeFox-*.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$ZIP_PATH" ]; then
+            echo "=== Zip build flags ==="
+            unzip -p "$ZIP_PATH" META-INF/debug/fox_build_vars.txt 2>/dev/null | grep -E 'FOX_VANILLA_BUILD|OF_PATCH_AVB20|OF_SKIP_FBE_DECRYPTION' || true
+            unzip -p "$ZIP_PATH" META-INF/com/google/android/update-binary 2>/dev/null | grep -E '^FOX_VANILLA_BUILD=|/dev/block/mapper/system|try_mount_rw\(\)' || true
+            if unzip -p "$ZIP_PATH" META-INF/com/google/android/update-binary 2>/dev/null | grep -q '^FOX_VANILLA_BUILD="1"'; then
+              echo "ERROR: Built update-binary still has FOX_VANILLA_BUILD=\"1\""
+              exit 1
+            fi
+          fi
           BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
           BT=$(printf '\140\140\140')
           {
